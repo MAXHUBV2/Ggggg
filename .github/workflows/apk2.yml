@@ -1,0 +1,108 @@
+
+name: APK ANGELHUB
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Encontrar e extrair a source
+        run: |
+          mkdir -p _src
+
+          for i in {1..10}; do
+            DIR=$(find . -name package.json \
+              -not -path '*/node_modules/*' \
+              -not -path '*/android/*' \
+              -printf '%d %h\n' | sort -n | head -1 | cut -d' ' -f2-)
+
+            [ -n "$DIR" ] && break
+
+            FOUND=0
+
+            while IFS= read -r -d '' z; do
+              DEST="${z%.*}_extracted"
+              if [ ! -d "$DEST" ]; then
+                mkdir -p "$DEST"
+                unzip -q -o "$z" -d "$DEST"
+                FOUND=1
+              fi
+            done < <(find . -type f -iname '*.zip' \
+              -not -path '*/node_modules/*' \
+              -print0)
+
+            [ "$FOUND" = "1" ] || break
+          done
+
+          DIR=$(find . -name package.json \
+            -not -path '*/node_modules/*' \
+            -not -path '*/android/*' \
+            -printf '%d %h\n' | sort -n | head -1 | cut -d' ' -f2-)
+
+          test -n "$DIR" || {
+            echo "ERRO: Max Hub Source não encontrada."
+            exit 1
+          }
+
+          echo "Projeto encontrado em: $DIR"
+          echo "DIR=$DIR" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Guardar a assinatura do APK
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: maxhub-keystore-v1
+
+      - name: Gerar APK ANGELHUB
+        run: |
+          cd "$DIR"
+
+          mkdir -p ~/.android
+
+          [ -f ~/.android/debug.keystore ] || keytool -genkeypair \
+            -keystore ~/.android/debug.keystore \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=AngelHub"
+
+          npm ci
+          npm run build
+
+          npx cap add android
+          node scripts/prepare-android.mjs
+          npx cap sync android
+
+          cd android
+          bash ../scripts/build-android.sh
+
+          test -f app/build/outputs/apk/debug/app-debug.apk
+
+          cp app/build/outputs/apk/debug/app-debug.apk \
+            "$GITHUB_WORKSPACE/ANGELHUB.apk"
+
+      - name: Enviar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ANGELHUB-APK
+          path: ANGELHUB.apk
+          if-no-files-found: error
